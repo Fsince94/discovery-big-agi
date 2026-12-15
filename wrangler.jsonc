@@ -2,6 +2,8 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "discovery-big-agi",
   "main": ".open-next/worker.js",
+  // Verified: wrangler 4.173.1 bundles workerd with compatibility_date 2026-12-01
+  // and the deploy of Worker version 921479f6-5746-4639-bc5a-030c767d8909 succeeded on 2026-12-15.
   "compatibility_date": "2026-12-01",
   // nodejs_compat: required by OpenNext (Next.js server runtime on workerd)
   // global_fetch_strictly_public: recommended by the OpenNext Cloudflare template

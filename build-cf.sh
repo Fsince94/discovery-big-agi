@@ -38,6 +38,7 @@ fi
 
 # Generate the Prisma client types used by the type-check pass. `npm install`'s postinstall does
 # this too, but npm's install-scripts policy can skip it, which fails `next build` type-checking.
-npx prisma generate --no-hints
+# Run the locally installed, lockfile-pinned CLIs (a bare npx could fetch an unpinned version).
+./node_modules/.bin/prisma generate --no-hints
 
-npx opennextjs-cloudflare build
+./node_modules/.bin/opennextjs-cloudflare build
