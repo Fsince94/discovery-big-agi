@@ -6,6 +6,14 @@
   // nodejs_compat: required by OpenNext (Next.js server runtime on workerd)
   // global_fetch_strictly_public: recommended by the OpenNext Cloudflare template
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  // Attaches the discovery.castiario.app custom domain (DNS record + certificate) in the
+  // castiario.app zone on deploy. Required by S3 (Cloudflare Workers deployment).
+  "routes": [
+    {
+      "pattern": "discovery.castiario.app",
+      "custom_domain": true
+    }
+  ],
   "assets": {
     "directory": ".open-next/assets",
     "binding": "ASSETS"
