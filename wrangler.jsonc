@@ -1,0 +1,25 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "discovery-big-agi",
+  "main": ".open-next/worker.js",
+  "compatibility_date": "2026-12-01",
+  // nodejs_compat: required by OpenNext (Next.js server runtime on workerd)
+  // global_fetch_strictly_public: recommended by the OpenNext Cloudflare template
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS"
+  },
+  "services": [
+    {
+      // Self-reference service binding required by OpenNext (see open-next/docs/caching)
+      "binding": "WORKER_SELF_REFERENCE",
+      "service": "discovery-big-agi"
+    }
+  ],
+  // Public, non-secret runtime vars only (NEXT_PUBLIC_* are inlined at build time).
+  // API keys (OPENROUTER_API_KEY, DEEPSEEK_API_KEY, OPENAI_API_KEY, ...) are Worker secrets: `wrangler secret put`.
+  "vars": {
+    "NEXT_PUBLIC_BIG_AGI_REMOTE_FEEDS": "off"
+  }
+}

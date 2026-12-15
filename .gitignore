@@ -21,6 +21,10 @@
 /dist/
 /out/
 
+# Cloudflare Workers / OpenNext
+/.open-next/
+/.wrangler/
+
 # production
 /build
 
@@ -37,6 +41,7 @@ yarn-error.log*
 # local env files
 .env
 .env.*
+!/env.example
 
 # vercel
 .vercel

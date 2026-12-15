@@ -16,5 +16,7 @@ const handlerEdgeRoutes = (req: Request) => fetchRequestHandler({
 
 // NOTE: Vercel's Edge runtime has fixed limits, which neither maxDuration nor the project's duration setting changes:
 //       the response must start within 25s, then can stream for up to 300s
-export const runtime = 'edge';
+// Cloudflare Workers (OpenNext): the Next.js Edge runtime is unsupported; run this route on the
+// Node.js runtime (provided by workerd via the `nodejs_compat` compatibility flag).
+export const runtime = 'nodejs';
 export { handlerEdgeRoutes as GET, handlerEdgeRoutes as POST };
