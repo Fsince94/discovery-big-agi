@@ -1,6 +1,7 @@
 import * as React from 'react';
+import { CustomSystemPurposes, type CustomSystemPurposeId } from './apps/personas/personas.custom';
 
-export type SystemPurposeId = 'Catalyst' | 'Custom' | 'Designer' | 'Developer' | 'DeveloperPreview' | 'Executive' | 'Generic' | 'Scientist' | 'YouTubeTranscriber';
+export type SystemPurposeId = 'Catalyst' | 'Custom' | 'Designer' | 'Developer' | 'DeveloperPreview' | 'Executive' | 'Generic' | 'Scientist' | 'YouTubeTranscriber' | CustomSystemPurposeId;
 
 export const defaultSystemPurposeId: SystemPurposeId = 'Generic';
 
@@ -125,5 +126,8 @@ When asked to design or draw something, please work step by step detailing the c
     call: { starters: ['What\'s the task?', 'What can I do?', 'Ready for your task.', 'Yes?'] },
     voices: { elevenLabs: { voiceId: 'flq6f7yk4E4fJM5XTYuZ' } },
   },
+
+  // Custom deployment personas (additive, merge-safe - see src/apps/personas/personas.custom.ts)
+  ...CustomSystemPurposes,
 
 };
