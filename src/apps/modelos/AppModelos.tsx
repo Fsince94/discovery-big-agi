@@ -1,13 +1,22 @@
 import * as React from 'react';
 
-import { Box, Button, Card, Chip, CircularProgress, Divider, Input, Sheet, Typography } from '@mui/joy';
+import { Box, Button, Card, Chip, CircularProgress, Divider, Input, LinearProgress, Sheet, Typography } from '@mui/joy';
 
 
 const WORKER_BASE = 'https://llm.castiario.app';
 const STORAGE_KEY = 'castiario.llm.controlKey';
-const POLL_MS = 8000;
+const POLL_MS = 3000;
 
 type Upstream = { id: string; backend: string; url: string; expiresAt: number | null };
+
+type Job = {
+  alias: string;
+  stage: string;
+  detail: string;
+  pct: number | null;
+  updatedAt: number;
+  startedAt: number;
+};
 
 type ModelInfo = {
   alias: string;
@@ -25,6 +34,7 @@ type ModelInfo = {
   available: number;
   upstreams: Upstream[];
   stoppedUntil: number | null;
+  job: Job | null;
 };
 
 type ControlStatus = {
@@ -34,6 +44,24 @@ type ControlStatus = {
   modal: { month: string; secondsUsed: number; budgetSeconds: number; reserveSeconds: number; exhausted: boolean };
   models: ModelInfo[];
 };
+
+type ChatConfig = { ok: boolean; serviceId: string; label: string; baseUrl: string; apiKey: string; loaded: string[] };
+
+
+const STAGE_LABEL: Record<string, string> = {
+  queued: 'En cola (GitHub Actions)',
+  boot: 'Arrancando sesión Kaggle',
+  downloading_model: 'Descargando modelo',
+  preparing_runtime: 'Preparando llama.cpp',
+  loading_model: 'Cargando en GPU',
+  tunnel: 'Abriendo túnel público',
+  registering: 'Registrando en el router',
+  ready: 'Listo',
+  stopping: 'Apagando',
+  error: 'Error',
+};
+
+const ACTIVE_STAGES = new Set(['queued', 'boot', 'downloading_model', 'preparing_runtime', 'loading_model', 'tunnel', 'registering']);
 
 
 async function apiFetch<T>(path: string, key: string, init?: RequestInit): Promise<T> {
@@ -53,18 +81,61 @@ async function apiFetch<T>(path: string, key: string, init?: RequestInit): Promi
     data = null;
   }
   if (!res.ok) {
-    const msg = data?.error?.message || data?.error || data?.detail || data?.error_detail || text || `HTTP ${res.status}`;
+    const msg = data?.error?.message || data?.error || data?.detail || text || `HTTP ${res.status}`;
     const err: any = new Error(typeof msg === 'string' ? msg : JSON.stringify(msg));
     err.status = res.status;
-    err.body = data;
     throw err;
   }
   return data as T;
 }
 
 
-function fmtHours(seconds: number): string {
-  return `${(seconds / 3600).toFixed(1)} h`;
+/**
+ * Writes the OpenAI-compatible service + primaryChat assignment into big-AGI's persisted models store
+ * (localStorage 'app-models'), so that the chat boots with the router configured and the model selected.
+ */
+function configureDiscoveryInBrowser(cfg: ChatConfig, alias: string): void {
+  const LS_KEY = 'app-models';
+  let doc: any = null;
+  try {
+    const raw = window.localStorage.getItem(LS_KEY);
+    if (raw) doc = JSON.parse(raw);
+  } catch { /* ignore */ }
+  if (!doc || typeof doc !== 'object') doc = { state: {}, version: 5 };
+  if (!doc.state || typeof doc.state !== 'object') doc.state = {};
+  const st = doc.state;
+  if (!Array.isArray(st.sources)) st.sources = [];
+  if (!Array.isArray(st.llms)) st.llms = [];
+  if (!Array.isArray(st.changelog)) st.changelog = [];
+  if (!st.modelAssignments || typeof st.modelAssignments !== 'object') st.modelAssignments = {};
+
+  const service = {
+    id: cfg.serviceId,
+    label: cfg.label,
+    vId: 'openai',
+    setup: {
+      oaiKey: cfg.apiKey,
+      oaiOrg: '',
+      oaiHost: cfg.baseUrl,
+      csf: true,
+    },
+  };
+  const idx = st.sources.findIndex((s: any) => s?.id === cfg.serviceId);
+  if (idx >= 0) st.sources[idx] = { ...st.sources[idx], ...service, setup: service.setup };
+  else st.sources.push(service);
+  if (!st.confServiceId) st.confServiceId = cfg.serviceId;
+
+  // pin the primary chat model -> DLLM id format: `${serviceId}-${modelId}`
+  st.modelAssignments.primaryChat = {
+    mct: 'model-parametric',
+    domainId: 'primaryChat',
+    modelId: `${cfg.serviceId}-${alias}`,
+  };
+  // drop defsV stamp so big-AGI refreshes this service's model list on boot (/v1/models)
+  delete (st.sources[idx >= 0 ? idx : st.sources.length - 1] as any).defsV;
+
+  if (typeof doc.version !== 'number') doc.version = 5;
+  window.localStorage.setItem(LS_KEY, JSON.stringify(doc));
 }
 
 
@@ -78,6 +149,15 @@ export function AppModelos() {
   const [loading, setLoading] = React.useState(false);
   const [busy, setBusy] = React.useState<string | null>(null);
   const [maxHours, setMaxHours] = React.useState<number>(1);
+  const [pendingLoad, setPendingLoad] = React.useState<string | null>(null);
+  const [redirecting, setRedirecting] = React.useState<string | null>(null);
+  const [nowTick, setNowTick] = React.useState<number>(Date.now());
+
+  // ticking clock for elapsed labels
+  React.useEffect(() => {
+    const id = window.setInterval(() => setNowTick(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
 
   // load saved key on mount
   React.useEffect(() => {
@@ -104,13 +184,43 @@ export function AppModelos() {
     }
   }, []);
 
-  // initial fetch + polling
+  // polling
   React.useEffect(() => {
     if (!key) return;
     refresh(key);
     const id = window.setInterval(() => refresh(key), POLL_MS);
     return () => window.clearInterval(id);
   }, [key, refresh]);
+
+  // auto-redirect when the pending model becomes available
+  React.useEffect(() => {
+    if (!pendingLoad || !status || !key) return;
+    const m = status.models.find((x) => x.alias === pendingLoad);
+    if (!m) return;
+    if (m.job?.stage === 'error' && m.available === 0) {
+      setError(`Fallo la carga de ${pendingLoad}: ${m.job.detail}`);
+      setPendingLoad(null);
+      return;
+    }
+    if (m.available > 0 && !redirecting) {
+      setRedirecting(pendingLoad);
+      setPendingLoad(null);
+      setNotice(`✅ ${m.display_name} cargado. Abriendo el chat con ${pendingLoad}…`);
+      (async () => {
+        try {
+          const cfg = await apiFetch<ChatConfig>('/control/chat-config', key);
+          configureDiscoveryInBrowser(cfg, pendingLoad);
+        } catch (e: any) {
+          setError(`No pude configurar Discovery automáticamente: ${e?.message || e}. Configúralo a mano en Models → endpoint ${WORKER_BASE}/v1`);
+          setRedirecting(null);
+          return;
+        }
+        window.setTimeout(() => {
+          window.location.href = '/';
+        }, 1200);
+      })();
+    }
+  }, [pendingLoad, status, key, redirecting]);
 
   const onSaveKey = () => {
     const k = keyInput.trim();
@@ -122,44 +232,65 @@ export function AppModelos() {
     setError(null);
   };
 
-  const onStart = async (alias: string) => {
+  const onStart = async (alias: string, displayName: string) => {
     if (!key) return;
     setBusy(alias);
-    setNotice(null);
+    setNotice(`⏳ ${displayName}: disparando carga (GitHub Actions → Kaggle)…`);
     setError(null);
     try {
       const r = await apiFetch<any>('/control/start', key, {
         method: 'POST',
         body: JSON.stringify({ alias, max_hours: maxHours }),
       });
-      if (r.already) setNotice(`${alias} ya está cargado.`);
-      else setNotice(`${alias}: encolado en GitHub Actions (hasta ${r.max_hours} h). Arranca en ~2-4 min.`);
-      await refresh(key);
+      if (r.already) {
+        setNotice(`${displayName} ya está cargado. Puedes abrir el chat.`);
+        setPendingLoad(null);
+        await refresh(key);
+      } else {
+        setNotice(`⏳ ${displayName}: en cola · descargando ${'~'}modelo en Kaggle (hasta ${r.max_hours} h). El progreso aparece aquí.`);
+        setPendingLoad(alias);
+        await refresh(key);
+      }
     } catch (e: any) {
-      setError(`No se pudo cargar ${alias}: ${e?.message || e}`);
+      setError(`No se pudo cargar ${displayName}: ${e?.message || e}`);
+      setNotice(null);
     } finally {
       setBusy(null);
     }
   };
 
-  const onStop = async (alias: string) => {
+  const onStop = async (alias: string, displayName: string) => {
     if (!key) return;
     setBusy(alias);
+    setPendingLoad(null);
     setNotice(null);
     setError(null);
     try {
       await apiFetch('/control/stop', key, { method: 'POST', body: JSON.stringify({ alias }) });
-      setNotice(`${alias}: apagado solicitado (la sesión Kaggle se detiene en ≤1 min).`);
+      setNotice(`⏹ ${displayName}: apagado solicitado (la sesión Kaggle se detiene en ≤1 min).`);
       await refresh(key);
     } catch (e: any) {
-      setError(`No se pudo apagar ${alias}: ${e?.message || e}`);
+      setError(`No se pudo apagar ${displayName}: ${e?.message || e}`);
     } finally {
       setBusy(null);
+    }
+  };
+
+  const openChatWith = async (alias: string, displayName: string) => {
+    if (!key) return;
+    try {
+      const cfg = await apiFetch<ChatConfig>('/control/chat-config', key);
+      configureDiscoveryInBrowser(cfg, alias);
+      setNotice(`Abriendo el chat con ${displayName}…`);
+      window.setTimeout(() => { window.location.href = '/'; }, 600);
+    } catch (e: any) {
+      setError(`No pude preparar Discovery: ${e?.message || e}`);
     }
   };
 
   const models = status?.models || [];
   const loadedCount = models.filter((m) => m.available > 0).length;
+  const loadingCount = models.filter((m) => m.job && ACTIVE_STAGES.has(m.job.stage)).length;
 
   return (
     <Box sx={{ maxWidth: 1180, mx: 'auto', px: 2, py: 3 }}>
@@ -191,9 +322,9 @@ export function AppModelos() {
         </Box>
         {status && (
           <Typography level="body-xs" sx={{ mt: 1.5 }} textColor="text.tertiary">
-            Cargados ahora: <b>{loadedCount}</b> · Kaggle free tier: 30 h/semana, máx 2 sesiones GPU a la vez (T4×2) ·
+            Cargados: <b>{loadedCount}</b>{loadingCount > 0 && <> · cargando: <b>{loadingCount}</b></>} · Kaggle free tier: 30 h/semana, máx 2 sesiones GPU a la vez (T4×2) ·
             Modal: {fmtHours(status.modal.secondsUsed)} usadas de {fmtHours(status.modal.budgetSeconds)} (
-            {status.modal.exhausted ? 'presupuesto agotado' : 'disponible'}) · horas por carga:
+            {status.modal.exhausted ? 'agotado' : 'disponible'}) · horas por carga:
             <Input
               type="number"
               size="sm"
@@ -205,9 +336,14 @@ export function AppModelos() {
             {!status.dispatchConfigured && (
               <Typography component="span" level="body-xs" color="danger"> · ⚠️ dispatch de GitHub no configurado</Typography>
             )}
+            {redirecting && (
+              <Typography level="body-sm" color="primary" sx={{ mt: 1 }}>
+                Abriendo el chat con <b>{redirecting}</b>…
+              </Typography>
+            )}
           </Typography>
         )}
-        {notice && <Typography level="body-sm" color="success" sx={{ mt: 1 }}>{notice}</Typography>}
+        {notice && <Typography level="body-sm" color="primary" sx={{ mt: 1 }}>{notice}</Typography>}
         {error && <Typography level="body-sm" color="danger" sx={{ mt: 1 }}>{error}</Typography>}
       </Sheet>
 
@@ -218,11 +354,15 @@ export function AppModelos() {
       )}
 
       {key && (
-        <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(330px, 1fr))', gap: 2 }}>
+        <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(340px, 1fr))', gap: 2 }}>
           {models.map((m) => {
             const isLoaded = m.available > 0;
             const isStopped = !!m.stoppedUntil && m.stoppedUntil > Date.now();
+            const job = m.job;
+            const isJobActive = !!job && ACTIVE_STAGES.has(job.stage) && !isLoaded;
             const isBusy = busy === m.alias;
+            const elapsed = job ? Math.max(0, Math.round((nowTick - (job.startedAt || job.updatedAt)) / 1000)) : 0;
+            const stageLabel = job ? (STAGE_LABEL[job.stage] || job.stage) : '';
             return (
               <Card key={m.alias} variant="outlined" sx={{ p: 2 }}>
                 <Box sx={{ display: 'flex', alignItems: 'start', gap: 1 }}>
@@ -233,13 +373,33 @@ export function AppModelos() {
                   <Chip
                     size="sm"
                     variant="solid"
-                    color={isLoaded ? 'success' : isStopped ? 'warning' : 'neutral'}
+                    color={isLoaded ? 'success' : isJobActive ? 'primary' : isStopped ? 'warning' : 'neutral'}
                   >
-                    {isLoaded ? `Cargado (${m.available})` : isStopped ? 'Detenido por admin' : 'Apagado'}
+                    {isLoaded ? `Cargado (${m.available})` : isJobActive ? (job?.stage === 'error' ? 'Error' : 'Cargando…') : isStopped ? 'Detenido' : 'Apagado'}
                   </Chip>
                 </Box>
 
                 <Typography level="body-sm" textColor="text.secondary">{m.base_model}</Typography>
+
+                {isJobActive && job && (
+                  <Sheet variant="outlined" sx={{ p: 1.25, borderRadius: 'sm' }}>
+                    <Typography level="body-sm" fontWeight="lg">
+                      {stageLabel}{job.pct !== null && job.pct !== undefined ? ` · ${Math.round(job.pct)}%` : ''}
+                    </Typography>
+                    <LinearProgress
+                      determinate={job.pct !== null && job.pct !== undefined}
+                      value={job.pct ?? undefined}
+                      sx={{ my: 1 }}
+                    />
+                    <Typography level="body-xs" textColor="text.tertiary">
+                      {job.detail || '—'} · {elapsed}s
+                    </Typography>
+                  </Sheet>
+                )}
+
+                {job && job.stage === 'error' && (
+                  <Typography level="body-xs" color="danger">{job.detail || 'Error en la carga'}</Typography>
+                )}
 
                 <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap' }}>
                   {m.size_gb && <Chip size="sm" variant="outlined">{m.size_gb} GB</Chip>}
@@ -267,21 +427,32 @@ export function AppModelos() {
                   </>
                 )}
 
-                <Box sx={{ display: 'flex', gap: 1, mt: 'auto', pt: 1 }}>
-                  <Button
-                    size="sm"
-                    color="success"
-                    disabled={isLoaded || isBusy || !key}
-                    onClick={() => onStart(m.alias)}
-                  >
-                    {isBusy ? <CircularProgress size="sm" color="success" /> : 'Cargar'}
-                  </Button>
+                <Box sx={{ display: 'flex', gap: 1, mt: 'auto', pt: 1, flexWrap: 'wrap' }}>
+                  {isLoaded ? (
+                    <Button
+                      size="sm"
+                      color="primary"
+                      onClick={() => openChatWith(m.alias, m.display_name)}
+                      disabled={isBusy}
+                    >
+                      Abrir chat con {m.alias} →
+                    </Button>
+                  ) : (
+                    <Button
+                      size="sm"
+                      color="success"
+                      disabled={isJobActive || isBusy || !key}
+                      onClick={() => onStart(m.alias, m.display_name)}
+                    >
+                      {isJobActive || isBusy ? <CircularProgress size="sm" color="success" /> : 'Cargar'}
+                    </Button>
+                  )}
                   <Button
                     size="sm"
                     color="danger"
                     variant="outlined"
-                    disabled={!isLoaded || isBusy}
-                    onClick={() => onStop(m.alias)}
+                    disabled={(!isLoaded && !isJobActive) || isBusy}
+                    onClick={() => onStop(m.alias, m.display_name)}
                   >
                     Apagar
                   </Button>
@@ -293,4 +464,9 @@ export function AppModelos() {
       )}
     </Box>
   );
+}
+
+
+function fmtHours(seconds: number): string {
+  return `${(seconds / 3600).toFixed(1)} h`;
 }
