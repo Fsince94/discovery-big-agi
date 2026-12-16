@@ -1645,12 +1645,28 @@ function _inferOpenAITieredModel(modelId: string): KnownModel | undefined {
   };
 }
 
+// Castiario llm-router models (served through a custom OpenAI-compatible host): real labels, context
+// windows and interfaces, so they don't fall back to '? [id]' / 128k assumed.
+const _llmsCastiarioRouterModels: Record<string, KnownModel> = {
+  'inkling2-mini': { idPrefix: 'inkling2-mini', label: 'Inkling 2 Mini Uncensored', description: 'Uncensored (AtomicChat) · 26B MoE (3.4B activos) · visión · tools 20/20', contextWindow: 32768, maxCompletionTokens: 4096, interfaces: [LLM_IF_OAI_Chat, LLM_IF_OAI_Fn, LLM_IF_OAI_Vision] },
+  'qwen4-35b': { idPrefix: 'qwen4-35b', label: 'Qwen4-35B-A3B Uncensored', description: 'Uncensored (AtomicChat) · 35B MoE (3B activos) · visión · base Apache-2.0', contextWindow: 16384, maxCompletionTokens: 4096, interfaces: [LLM_IF_OAI_Chat, LLM_IF_OAI_Vision] },
+  'qwen4-unbound': { idPrefix: 'qwen4-unbound', label: 'Qwen4-35B-A3B Unbound 1.4', description: 'Qwen4-35B-A3B fine-tune + abliterado (nokeep labs Unbound 1.4) · 35B MoE (3B activos) · visión', contextWindow: 8192, maxCompletionTokens: 4096, interfaces: [LLM_IF_OAI_Chat, LLM_IF_OAI_Fn, LLM_IF_OAI_Vision] },
+  'lfm25-24b': { idPrefix: 'lfm25-24b', label: 'LFM2.5-24B-A2B Uncensored', description: 'Uncensored (AtomicChat) · 24B MoE (2B activos) · tools 20/20', contextWindow: 32768, maxCompletionTokens: 4096, interfaces: [LLM_IF_OAI_Chat, LLM_IF_OAI_Fn] },
+  'qwen38-27b': { idPrefix: 'qwen38-27b', label: 'Qwen 3.8 27B abliterated', description: 'Abliterated (huihui-ai) · 27B dense', contextWindow: 32768, maxCompletionTokens: 4096, interfaces: [LLM_IF_OAI_Chat] },
+  'gemma4-31b': { idPrefix: 'gemma4-31b', label: 'Gemma 4 31B Heretic', description: 'Uncensored (Heretic v1) · 31B dense', contextWindow: 16384, maxCompletionTokens: 4096, interfaces: [LLM_IF_OAI_Chat] },
+  'gemma4-12b': { idPrefix: 'gemma4-12b', label: 'Gemma 4 12B Uncensored', description: 'Uncensored (HauhauCS, QAT) · 12B dense · visión', contextWindow: 32768, maxCompletionTokens: 4096, interfaces: [LLM_IF_OAI_Chat, LLM_IF_OAI_Vision] },
+  'ornith15-9b': { idPrefix: 'ornith15-9b', label: 'Ornith 1.5 9B uncensored', description: 'Abliterated · 9B dense · smoke-test rápido', contextWindow: 32768, maxCompletionTokens: 4096, interfaces: [LLM_IF_OAI_Chat] },
+};
+
 export function llmsFallbackForOpenAIModel(modelId: string, isLikelyOpenAI: boolean): KnownModel {
   // a tiered id is OpenAI's own naming, on any host
   const inferred = _inferOpenAITieredModel(modelId);
   if (inferred) return inferred;
-  if (!isLikelyOpenAI)
+  if (!isLikelyOpenAI) {
+    const castiario = _llmsCastiarioRouterModels[modelId];
+    if (castiario) return castiario;
     return _llmsOpenAICompatModelFallback;
+  }
   return _isLikelyResponsesAPIModel(modelId) ? _llmsOpenAIModelResponsesFallback : _llmsOpenAIModelFallback;
 }
 
